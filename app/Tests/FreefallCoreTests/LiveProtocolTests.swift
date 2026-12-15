@@ -53,17 +53,22 @@ import Testing
         #expect(Disclosure.recipients(provider: "DeepSeek", liveProvider: LiveProviders.handsFree, openAIKey: false) == ["DeepSeek"])
     }
 
-    @Test func wakeWordsAreCleanedAndBounded() {
-        #expect(WakeWord.clean("  Marcel\n") == "Marcel")
-        #expect(WakeWord.clean(" 12 ") == "Freefall")
-        #expect(WakeWord.spelling("Marselle.") == "Marselle")
-        #expect(WakeWord.spelling("Marselle, ouvre mes mails.") == "Marselle")
-        #expect(WakeWord.spelling("\u{9A6C}\u{585E}\u{5C14}\u{3002}") == "\u{9A6C}\u{585E}\u{5C14}")
-        #expect(WakeWord.spelling("On se voit demain à midi") == nil)
-        #expect(WakeWord.words("Marcel", spellings: ["Marselle"]) == ["Marcel", "Marselle"])
-        #expect(WakeWord.adding("marselle", to: ["Marselle"]) == ["Marselle"])
-        let many = (1...30).reduce([String]()) { WakeWord.adding("a\($1)", to: $0) }
-        #expect(WakeWord.words("Marcel", spellings: many).count == 12 && many.last == "a30")
+    @Test func onDeviceSpeechWinsAndNamesNoNewCompany() {
+        let spec = LiveProviders.forApp(nil, provider: "OpenAI", localSpeech: true, hasKey: { _ in true })
+        #expect(spec == "local:hands-free" && LiveProviders.isHandsFree(spec))
+        #expect(BrainLaunch.brainKeyAccounts(provider: "DeepSeek", liveProvider: spec) == ["DEEPSEEK_API_KEY", "OPENAI_API_KEY"])
+        #expect(Disclosure.recipients(provider: "DeepSeek", liveProvider: spec, openAIKey: false) == ["DeepSeek"])
+    }
+
+    @Test func readsTheSpeechModelTool() {
+        let s = LocalSpeechModel.status(line: "whisper:turbo missing")
+        #expect(s?.id == "whisper:turbo" && s?.state == .missing)
+        #expect(LocalSpeechModel.status(line: "other:model ready") == nil && LocalSpeechModel.status(line: "unavailable") == nil)
+        #expect(LocalSpeechModel.named("") == nil && LocalSpeechModel.named("canary:180m-flash") != nil)
+        #expect(SpeechModelState(line: "progress 0.42") == .downloading(0.42))
+        #expect(SpeechModelState(line: "ready") == .ready && SpeechModelState(line: "missing") == .missing)
+        #expect(SpeechModelState(line: "error Download failed. Try again.") == .failed("Download failed. Try again."))
+        #expect(SpeechModelState(line: "Traceback") == nil && SpeechModelState(line: "progress x") == nil)
     }
 
     @Test func sessionCreateAdvertisesLiveCapabilities() throws {

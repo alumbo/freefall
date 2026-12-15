@@ -13,7 +13,7 @@ One command per line; a line is executed as soon as its newline arrives.
                                        folder; the client resolves the name)
     press #N | click #N  type #N "text"  focus #N   (act on element N of the
                                                      accessibility table)
-    point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
+    point X Y ["label"] | point #N ["label"]        (show, never act)
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an
                                                      `ink ` prefix is accepted)
@@ -50,7 +50,7 @@ VERB_ALIASES = {
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
 MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
-# Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
+# Showing lines, allowed in every mode: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
 SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS
 # Element-id lines the client resolves in its table (acting or not).

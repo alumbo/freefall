@@ -1,48 +1,42 @@
 """Hands-free listening for planners without a realtime voice model.
 
-    mic PCM -> local VAD -> one utterance -> speech-to-text -> wake word? -> Session.start
+    mic PCM -> local VAD -> one utterance -> speech-to-text -> Session.start
 
-Spec: `deepseek:hands-free`. It takes the place of `LiveAgent` in the session
-but has no model of its own: what follows the wake word becomes an ordinary
-task for the planner, with the same safety gate, confirmations and modes.
+Specs: `local:hands-free` transcribes on this computer with the
+model `--stt` names (audio/local_speech.py),
+`deepseek:hands-free` with DeepSeek. It takes the place of `LiveAgent` in the session
+but has no model of its own: each utterance becomes an ordinary task for the
+planner, with the same safety gate, confirmations and modes. `OPEN_MIC` tells
+the planner to do nothing when the words were not meant for it.
 
-Finding the wake word needs a transcript, so every utterance the microphone
-picks up goes to the speech-to-text company while this is on. Utterances
-without the wake word are then dropped: never shown, logged or planned.
+Every utterance is transcribed while this is on, and its text goes to the
+planner, which decides whether it was a request.
 """
 from __future__ import annotations
 
 import asyncio
 import re
 import unicodedata
-from difflib import SequenceMatcher
 
-from typing import Sequence
-
+from ..audio import local_speech
 from ..audio.stt import DeepSeekTranscription
 from ..audio.vad import EnergyVAD
 from ..config import split_spec
 from ..providers.base import ProviderError
 
-DEFAULT_WAKE_WORD = "Freefall"
+OPEN_MIC = (
+    "This request came from an always-open microphone. It may be people talking to each other, a video, or "
+    "thinking aloud. If it does not ask you to do something on this Mac or ask you a question, do nothing and "
+    'answer only: done "Not for me". Speech recognition makes mistakes, often on the first word: when the words '
+    "sound like a short order about an app or the screen (\"fish me Chrome\" is French \"affiche-moi Chrome\"), "
+    "carry out the likely order."
+)
 RATE = 24_000
 HANGOVER_MS = 700  # a pause inside a sentence must not end it
 MAX_UTTERANCE_S = 30.0
 MIN_SPEECH_S = 0.3  # shorter sounds are clicks and coughs, not words
-ARMED_S = 8.0  # "Freefall." then a pause: the next utterance is the request
 MAX_FAILURES = 3
 
-# The default name as speech-to-text writes it, accents removed. A French speaker's
-# "Freefall" comes back as "Frefale", "Frifal", "Frival", "Fressal" or, after
-# "hey", "Effraie fal". Only at the start of an utterance, so talking about
-# Freefall does not trigger it.
-WAKE = re.compile(
-    r"^\W*(?:(?:hey|he|eh|et|ef|ok|okay|dis|di|this|hello|salut|bonjour)\W*)?"
-    r"fr(?:ee|ea|ei|ie|aie|ai|e|i)\W*(?:(?:ff?|ph)(?:a|o|au|aw)|(?:v|ss?)a)ll?e?s?\b\W*",
-)
-GREETINGS = {"hey", "eh", "ok", "okay", "dis"}  # allowed before a chosen name
-FUZZY = 0.85  # "Marcelle" is "Marcel"; "marche" is not
-MAX_WAKE_WORDS = 12
 STOP = re.compile(r"^(?:stop|stoppe|arrete|annule|cancel|pause)(?: (?:tout|toi|ca|it|now|everything))?$")
 
 
@@ -51,64 +45,25 @@ def fold(text: str) -> str:
     return "".join((unicodedata.normalize("NFD", c)[0].lower() or c)[0] for c in text)
 
 
-def after_wake_word(text: str, names: Sequence[str] = (DEFAULT_WAKE_WORD,)) -> str | None:
-    """What follows the wake word ("" when nothing does), None without it.
-
-    `names`: the wake word, then other spellings the user saved because
-    speech-to-text writes it that way."""
-    folded = fold(text)
-    wanted = {"".join(re.findall(r"\w+", fold(n))) for n in names} - {""}
-    if "freefall" in wanted and (m := WAKE.match(folded)):
-        return text[m.end():].strip()
-    words = list(re.finditer(r"\w+", folded))
-    best, end = 0.0, 0
-    for first in (0, 1) if words and words[0].group() in GREETINGS else (0,):
-        heard = ""
-        for w in words[first:first + 6]:  # "Jar vis": a name may come back in pieces
-            heard += w.group()
-            for name in wanted:
-                score = 1.0 if heard == name else 0.0
-                if not score and min(len(heard), len(name)) >= 5:
-                    score = SequenceMatcher(None, heard, name).ratio()
-                if score >= FUZZY and score > best:
-                    best, end = score, w.end()
-    return re.sub(r"^\W+", "", text[end:]).strip() if best else None
-
-
-def check_wake_words(value) -> list[str]:
-    """The names a client sent; the default when it sent none."""
-    if value is None:
-        return [DEFAULT_WAKE_WORD]
-    if not isinstance(value, list) or len(value) > MAX_WAKE_WORDS or not all(
-        isinstance(w, str) and len(w) <= 40 and w.isprintable() for w in value
-    ):
-        raise ValueError("invalid wake words")
-    return [w for w in value if re.search(r"\w", w)] or [DEFAULT_WAKE_WORD]
-
-
 def is_stop(text: str) -> bool:
     return bool(STOP.match(" ".join(re.findall(r"\w+", fold(text)))))
 
 
 def is_hands_free(spec: str) -> bool:
-    return split_spec(spec)[0] == "deepseek"
+    return split_spec(spec)[0] in ("deepseek", "local")
 
 
 class HandsFree:
     max_fps = 0.0  # frames only go out with a task
 
-    def __init__(self, session, stt, names: Sequence[str] = (DEFAULT_WAKE_WORD,), test: bool = False):
-        """test: report the first utterance as it was heard, start nothing, end."""
+    def __init__(self, session, stt, name):
         self.s = session
         self.stt = stt
-        self.names = list(names)
-        self.test = test
-        self.name = "deepseek:hands-free"
+        self.name = name
         self.backend = self  # the session reads `live.backend.name`
         self.vad = EnergyVAD(rate=RATE, hangover_ms=HANGOVER_MS, max_utterance_s=MAX_UTTERANCE_S)
         self.audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=500)
         self.utterances: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
-        self.armed_until = -1e9
         self.failures = 0
         self.generation = 0  # bumped by a stop: transcripts from before it are dropped
         self.loops: list[asyncio.Task] = []
@@ -124,7 +79,6 @@ class HandsFree:
     def cancel_tools(self) -> None:
         """A stop: forget what was said before it."""
         self.generation += 1
-        self.armed_until = -1e9
         while not self.utterances.empty():
             self.utterances.get_nowait()
 
@@ -161,60 +115,49 @@ class HandsFree:
                     self.ending = asyncio.create_task(self._give_up())
                     return
                 continue
-            if self.test:
-                if not text.strip():
-                    continue
-                await self.s.emit("live.transcript", role="user", text=text.strip()[:400], final=True,
-                                  wake=after_wake_word(text, self.names) is not None)
-                self.ending = asyncio.create_task(self._end_test())
-                return
             if generation == self.generation and not self.s.guard_tripped():
                 await self._heard(text)
-
-    async def _end_test(self) -> None:
-        if self.s.live is self:
-            await self.s.live_stop()
 
     async def _give_up(self) -> None:
         if self.s.live is self:
             await self.s.live_stop(notify=False)
             await self.s.emit("live.state", on=False, provider=self.name,
-                              error="Live stopped: DeepSeek cannot transcribe. Check your key, credit and network.")
+                              error="Live stopped: speech-to-text does not work. " + (
+                                  "Check the speech model in Settings > Voice." if self.name.startswith("local")
+                                  else "Check your DeepSeek key, credit and network."))
 
     async def _heard(self, text: str) -> None:
         s = self.s
-        now = s.clock.now()
-        request = after_wake_word(text, self.names)
-        working = s.job is not None and not s.job.done()
-        if working and is_stop(text if request is None else request):
-            await s.stop()
-            return
-        if request is None:
-            if now > self.armed_until or not text.strip():
-                return
-            request = text.strip()
-        self.armed_until = -1e9
+        request = text.strip()
         if not re.search(r"\w", request):
-            self.armed_until = now + ARMED_S
-            await s.emit("live.transcript", role="agent", text="Yes?", final=True)
             return
+        working = s.job is not None and not s.job.done()
         if is_stop(request):
-            return  # nothing is running
+            if working:
+                await s.stop()
+            return
         await s.emit("live.transcript", role="user", text=request[-400:], final=True)
         if working:
-            await s.emit("live.transcript", role="agent", text=f"Still working. Say “{self.names[0]}, stop” first.", final=True)
+            await s.emit("live.transcript", role="agent", text="Still working. Say “stop” first.", final=True)
             return
         s.request_pointer = None  # no pointer comes with hands-free speech
         try:
-            await s.start(request)
+            await s.start(request, hint=OPEN_MIC)
         except Exception as exc:
             s.last_error = f"hands-free: {type(exc).__name__}: {exc}"[:300]
             await s.emit("error", code="audio", message="Cannot start this task")
 
 
-def create(session, config, wake_words=None, test: bool = False) -> HandsFree:
+async def create(session, config, spec: str) -> HandsFree:
+    if split_spec(spec)[0] == "local":
+        stt = local_speech.LocalTranscription(config.stt if local_speech.is_local(config.stt) else local_speech.DEFAULT)
+        try:
+            await stt.warm()
+        except Exception as exc:
+            raise ProviderError(str(exc) if isinstance(exc, local_speech.LocalSpeechError)
+                                else "the speech model did not load") from exc
+        return HandsFree(session, stt, "local:hands-free")
     key = config.api_key("deepseek")
     if not key:
         raise ProviderError("no DeepSeek API key (set DEEPSEEK_API_KEY)")
-    return HandsFree(session, DeepSeekTranscription(key, config.base_url("deepseek")),
-                     check_wake_words(wake_words), test)
+    return HandsFree(session, DeepSeekTranscription(key, config.base_url("deepseek")), "deepseek:hands-free")

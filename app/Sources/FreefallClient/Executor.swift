@@ -134,6 +134,13 @@ public final class Executor {
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
 
+    /// False when macOS would drop our clicks and keys without a word
+    /// (Accessibility not granted, or granted to an older build).
+    public lazy var canPost: () -> Bool = { [unowned self] in
+        !(self.poster is CGEventPoster) || AXIsProcessTrusted() || CGEventPoster.canPost
+    }
+    public static let noAccessibility = "no_accessibility: macOS blocks Freefall's clicks and keys until the user allows it in Accessibility"
+
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
         self.targetApp = targetApp
@@ -188,6 +195,9 @@ public final class Executor {
         }
         if cmd.isShow {  // points and ink: the overlay draws them, in every mode
             return ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), cursor: cursor)
+        }
+        if mode == .drive || mode == .background, planned.contains(where: { $0.kind != .sleep }), !canPost() {
+            return ExecOutcome(ok: false, error: Self.noAccessibility, via: "none", planned: planned, cursor: cursor)
         }
         switch mode {
         case .guide:
@@ -377,8 +387,27 @@ public final class Executor {
                                       list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
             return t
         }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return nil
+        guard !name.contains("/"), !name.hasPrefix("~") else { return nil }
+        return Executor.installedApp(named: name).map { .app(path: $0) }
+    }
+
+    /// An app OpenTarget's folders do not name: a running one (wherever it is
+    /// installed), one known by its name in the user's language ("Calendrier"
+    /// for Calendar.app), or one only macOS's app index knows.
+    static func installedApp(named name: String) -> String? {
+        if let url = Apps.find(name)?.bundleURL { return url.path }
+        let fm = FileManager.default
+        for dir in OpenTarget.appDirectories(home: fm.homeDirectoryForCurrentUser.path) {
+            for entry in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where entry.hasSuffix(".app") {
+                let path = dir + "/" + entry
+                if OpenTarget.matches(name, app: fm.displayName(atPath: path), allWords: true) { return path }
+            }
+        }
+        let running = Set(NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            .filter { OpenTarget.matches(name, app: $0.localizedName ?? "", allWords: false) }
+            .compactMap { $0.bundleURL?.path })
+        if running.count == 1 { return running.first }
+        return NSWorkspace.shared.fullPath(forApplication: name)
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -427,9 +456,12 @@ public final class Executor {
         if mode == .guide { return fail(Self.guideRefusal) }
         guard let target = resolveOpen(name) else { return fail("open_not_found") }
         let kind: String
+        var shown: String?
         switch target {
         case .app(let path):
             kind = "app"
+            // Its name on screen ("Calendrier" for "Calendar"), as the frontmost app is reported.
+            shown = FileManager.default.displayName(atPath: path)
             if !isTargetApp(path) { return fail("off_target_app") }
         case .folder:
             kind = "folder"
@@ -440,7 +472,8 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
-        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
+        return ExecOutcome(ok: true, via: "workspace", postedAt: t,
+                           observed: shown.map { ["open": kind, "app": $0] } ?? ["open": kind])
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)

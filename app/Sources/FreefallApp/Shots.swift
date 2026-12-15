@@ -58,6 +58,9 @@ enum Shots {
             w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .screen))
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
+        case "settings-voice":
+            w = AppWindows.make("settings", state: state)
+            w.contentViewController = NSHostingController(rootView: SettingsView(state: state, pane: .voice))
         default:
             w = AppWindows.make(name, state: state)
         }

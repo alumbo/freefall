@@ -6,7 +6,7 @@ from io import BytesIO
 from PIL import Image
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import Brain
+from ..brain.loop import Brain, same_app
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
@@ -169,6 +169,9 @@ class WireSink(Executor):
             return ExecResult(
                 cmd, error=(reply or {}).get("error") or "no acknowledgement"
             )
+        if cmd.verb == "open":
+            app = (reply.get("observed") or {}).get("app")
+            s.opened_app = app if isinstance(app, str) else None
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
@@ -182,6 +185,14 @@ class SessionBrain(Brain):
         another app is in front, or before the first report."""
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
+
+    def _app_check(self):
+        # `open "Calendar"` brings "Calendrier" to the front on a French Mac:
+        # the client says which name the app it opened shows.
+        front, opened = self.frontmost_app(), self.executor.s.opened_app
+        if front and opened and same_app(opened, front):
+            return None
+        return super()._app_check()
 
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb == "point" or self.refuses(cmd):

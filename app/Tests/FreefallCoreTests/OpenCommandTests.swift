@@ -42,6 +42,16 @@ import Testing
         #expect(resolve("Notes") == .app(path: "/System/Applications/Notes.app"))  // never Notes.txt
     }
 
+    @Test func resolvesSpokenNamesOnlyWhenOneAppFits() {
+        #expect(resolve("note") == .app(path: "/System/Applications/Notes.app"))
+        #expect(resolve("visual studio") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(OpenTarget.matches("chrome", app: "Google Chrome", allWords: false))
+        #expect(!OpenTarget.matches("chrome", app: "Google Chrome", allWords: true))
+        let two = OpenTarget.resolve("studio", home: home, isFolder: { _ in false },
+                                     list: { $0 == "/Applications" ? ["Visual Studio Code.app", "Android Studio.app"] : [] })
+        #expect(two == nil)
+    }
+
     @Test func refusesFilesMissingThingsAndTraversal() {
         #expect(resolve("Nonexistent") == nil)
         #expect(resolve("") == nil)

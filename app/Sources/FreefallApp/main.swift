@@ -64,8 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
-        labelObserver = state.$label.sink { [weak self] s in
-            self?.statusItem?.button?.image = StatusIcon.image(running: s != .idle)
+        labelObserver = state.$label.sink { [weak self] _ in
             DispatchQueue.main.async { self?.refreshIndicator() }  // after the new label is set
         }
         // While connected, frames stream: the menu bar says what goes where.
@@ -93,7 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// sentence as tooltip and accessibility label; the bare icon otherwise.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
-        let word = state.label == .idle ? "" : ", \(state.label.word)"
+        let shown = state.shownLabel
+        b.image = StatusIcon.image(running: shown != .idle)
+        let word = shown == .idle ? "" : ", \(shown.word)"
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading

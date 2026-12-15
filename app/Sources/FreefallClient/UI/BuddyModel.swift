@@ -103,6 +103,9 @@ public final class BuddyModel: ObservableObject {
     }
 
     public var followPointer = true
+    /// The app is recording (talk keys or Live). The brain's "Listening" only
+    /// means it is ready, so it shows as idle while this is false.
+    public var micOpen = false
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -127,7 +130,8 @@ public final class BuddyModel: ObservableObject {
     // MARK: - Commands from the session
 
     public func setLabel(_ label: String, detail: String? = nil) {
-        let s = BuddyState(label: label)
+        var s = BuddyState(label: label)
+        if s == .listening, !micOpen { s = .idle }
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 

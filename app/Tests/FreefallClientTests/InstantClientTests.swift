@@ -26,6 +26,19 @@ import Testing
         return e
     }
 
+    @Test func blockedInputIsAFailureNotASilentClick() {
+        let poster = RecordingPoster(), opens = Opens()
+        let e = Executor(mode: .drive, poster: poster)
+        e.resolveOpen = { _ in .app(path: "/Applications/Safari.app") }
+        e.performOpen = { t, a in opens.calls.append((t, a)); return nil }
+        e.canPost = { false }
+        let out = e.execute(.press(keys: ["return"]), mapping: nil)
+        #expect(!out.ok && out.error == Executor.noAccessibility && poster.log.isEmpty)
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok && opens.calls.count == 1)  // needs no permission
+        e.canPost = { true }
+        #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok && !poster.log.isEmpty)
+    }
+
     @Test func openFollowsTheMode() {
         let opens = Opens()
         // Dry-run resolves and reports, opens nothing.
@@ -35,6 +48,7 @@ import Testing
         // Background opens without bringing it forward; drive brings it forward.
         out = executor(.background, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "workspace")
+        #expect(out.observed["app"] != nil)
         out = executor(.drive, opens: opens).execute(.open(target: "downloads"), mapping: nil)
         #expect(out.ok && out.observed["open"] == "folder")
         #expect(opens.calls.map(\.1) == [false, true])

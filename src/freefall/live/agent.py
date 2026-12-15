@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import sys
 import time
@@ -24,7 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Command, Rejected, parse_line
+from ..commands import MAX_LABEL_CHARS, POINTER, SHOW_VERBS, Command, Rejected, parse_line, quote
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
@@ -46,6 +47,16 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+
+# Added when the client can draw (Session.can_show).
+LIVE_SHOW_PROMPT = """
+
+act also takes show lines. They only draw on the user's screen, in every mode; they never click:
+    point @"target" "label"    circle @"target"    highlight @"target"    arrow @"from" @"to"    clear
+- When the user asks where something is, how to do something, or to be shown something, answer aloud and show it with one to three of these. Do not click it for them.
+- When the user asks you to do something, do it, without decorative drawings. If they want both ("open Settings and show me brightness"), act first, then draw once the new screen is there.
+- Drawings fade after a few seconds and never appear in the video: do not check for them or repeat them.
+- If lines are refused because of Guide mode, show the user what to do instead."""
 
 TOOLS = [
     ToolSpec(
@@ -86,8 +97,11 @@ TOOLS = [
     ),
 ]
 
+SHOW_LINE = re.compile(r"(?:ink\s+)?(point|circle|highlight|arrow)\s+(@.*)$", re.I | re.S)
+MAX_CIRCLE_PX = 80  # a wider element is outlined with a box instead
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
+SHOWING = {"point", "circle", "highlight", "arrow", "clear"}  # first word of a resolved show line
 
 
 @dataclass
@@ -175,7 +189,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(LIVE_PROMPT + (LIVE_SHOW_PROMPT if self.s.can_show else ""), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -351,20 +365,54 @@ class LiveAgent:
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
+    async def _target(self, m: re.Match) -> tuple[Found | None, str | None]:
+        """The place one @"target" / @tN names, or (None, why not)."""
+        desc = m.group(1) or m.group(2)
+        if desc:
+            f = await self.resolver.find(desc)
+            if f is None:
+                return None, f"could not find {desc!r} on screen"
+            self._ref(f)
+            return f, None
+        f = self.refs.get(m.group(3))
+        return f, None if f else f"unknown ref {m.group(3)}"
+
+    async def _show_line(self, verb: str, rest: str) -> tuple[str | None, str | None]:
+        """`circle @"target"` and friends -> a line with the target's place and size."""
+        found: list[Found] = []
+        for _ in range(2 if verb == "arrow" else 1):
+            m = REF.match(rest)
+            if not m:
+                return None, 'arrow needs two targets: arrow @"from" @"to"' if verb == "arrow" else f'{verb} needs @"target"'
+            f, err = await self._target(m)
+            if f is None:
+                return None, err
+            found.append(f)
+            rest = rest[m.end():].strip()
+        f = found[0]
+        if verb == "point":
+            label = rest.strip("\"'\u201c\u201d ").replace("\n", " ")[:MAX_LABEL_CHARS]
+            return f"point {f.x} {f.y}" + (f" {quote(label)}" if label else ""), None
+        if verb == "arrow":
+            if (f.x, f.y) == (found[1].x, found[1].y):
+                return None, "arrow needs two different targets"
+            return f"arrow {f.x} {f.y} {found[1].x} {found[1].y}", None
+        r = max(24, round(math.hypot(f.w, f.h) / 2) + 6) if f.w and f.h else 32
+        if f.w and f.h and (verb == "highlight" or r > MAX_CIRCLE_PX):
+            x, y = max(0, f.x - f.w // 2 - 4), max(0, f.y - f.h // 2 - 4)
+            return f"highlight {x} {y} {f.w + 8} {f.h + 8}", None
+        return f"circle {f.x} {f.y} {r}", None  # also a highlight of unknown size
+
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
+        show = SHOW_LINE.match(line)
+        if show:
+            return await self._show_line(show.group(1).lower(), show.group(2).strip())
         m = REF.search(line)
         if m:
-            desc = m.group(1) or m.group(2)
-            if desc:
-                f = await self.resolver.find(desc)
-                if f is None:
-                    return None, f"could not find {desc!r} on screen"
-                self._ref(f)
-            else:
-                f = self.refs.get(m.group(3))
-                if f is None:
-                    return None, f"unknown ref {m.group(3)}"
+            f, err = await self._target(m)
+            if f is None:
+                return None, err
             return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
         frame = self.s.ring.newest()
         p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
@@ -372,6 +420,8 @@ class LiveAgent:
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
             return None, f"not a command: {line!r}"
+        if p.verb in SHOW_VERBS and p.verb != "clear":
+            return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
         if p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
             near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
@@ -393,8 +443,11 @@ class LiveAgent:
                 out = await self.s.live_act([resolved])
                 status = out[-1] if out else "no result"
                 done.append(status)
-                self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                if resolved.split(" ", 1)[0] not in SHOWING:  # a drawing never changes the screen
+                    self.last_act_t = self.s.clock.now()
+                # Only the outcome: a label or typed text may say "error" too.
+                outcome = status[len(resolved):] if status.startswith(resolved) else status
+                if any(w in outcome for w in ("denied", "error", "skipped", "busy", "refused")):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 

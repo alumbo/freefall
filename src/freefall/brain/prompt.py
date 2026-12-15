@@ -5,7 +5,7 @@ import sys
 
 from ..types import Frame
 
-_MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that.
+_MAC_SHORTCUTS = """- To launch an app or switch to it, write open "App Name" (its name on disk, e.g. open "Google Chrome", open "Calendar"; it works in every mode). Never use the Dock, Spotlight (cmd+space) or cmd+tab for that. It also opens folders: open "Downloads".
 - Prefer keyboard shortcuts: cmd+l focuses a browser address bar, cmd+t opens a new tab.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
@@ -103,19 +103,40 @@ Element ids (this turn lists the app's accessibility elements as #N):
 point #N "label"          (point at element #N; exact, use it whenever the element is in the list)
 """
 
+# Added to the acting prompt: showing and acting in one task.
+SHOW_PROMPT = """
+Show commands (they only draw on the user's screen, they never click or move anything):
+point X Y "label"         (the pointer overlay flies to X Y and shows the label, 1-5 words)
+circle X Y R              (draw a circle of radius R around X Y)
+arrow X1 Y1 X2 Y2         (draw an arrow from the first point to the second)
+highlight X Y W H         (outline a rectangle)
+clear                     (erase your drawings)
+- When the user asks where something is, how to do something, or to be shown or explained something, answer with say, show it with at most three of these, then write done "summary". Do not click it for them.
+- When the user asks you to do something, do it. Do not decorate ordinary actions with drawings.
+- A request can need both ("open Settings and show me where brightness is"): act first, end the turn, then draw on the fresh screenshot. Never draw in the same turn after a line that changes the screen.
+- Drawings fade after a few seconds and never appear in your screenshot. Do not repeat them.
+"""
 
-def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
+SHOW_ELEMENT_PROMPT = """point #N "label"          (show element #N without pressing it; exact, prefer it when the element is in the list)
+"""
+
+
+def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False,
+                  show: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
     guide: the teaching prompt (Guide mode): say, point and ink only.
+    show: add point and ink to the acting prompt (clients that can draw).
     """
     prompt = GUIDE_PROMPT if guide else _platform_prompt()
+    if show and not guide:
+        prompt += SHOW_PROMPT + (SHOW_ELEMENT_PROMPT if elements else "")
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
-        if guide:
+        if guide or show:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     if guide:
         return prompt + (GUIDE_ELEMENT_PROMPT if elements else "")

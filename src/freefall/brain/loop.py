@@ -20,8 +20,8 @@ from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
-    parse_line, quote,
+    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
+    element_name, parse_line, quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -33,6 +33,7 @@ from ..telemetry import Telemetry
 from ..types import Frame
 from .prompt import build_context, system_prompt
 
+NO_FRAMES = "no frames captured (Screen Recording permission?)"
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 
@@ -65,6 +66,9 @@ class BrainConfig:
     # here with feedback to use `open "App"`, and the rest of that turn is
     # skipped: its typing would land in the target app instead.
     background: bool = False
+    # Acting modes: also offer point and ink, so one task can act and show.
+    # Set only when the client can draw them.
+    show: bool = False
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -193,6 +197,8 @@ class Brain:
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self.shown: list[str] = []  # points and ink that reached the overlay, in order
+        self._acted = False  # this run executed a line that changes the outside world
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
 
     # ------------------------------------------------------------------ utils
@@ -379,6 +385,9 @@ class Brain:
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
+            self._acted = True
+        elif cmd.verb in SHOW_VERBS and cmd.verb != "clear" and res.error is None:
+            self.shown.append(cmd.as_written)
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -554,7 +563,7 @@ class Brain:
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
+                               guide=self.cfg.guide, show=self.cfg.show)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -764,6 +773,16 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _shown_state(self) -> str:
+        """What a step_done question cannot see: the overlay is not in the
+        screenshot. Without this, "open Settings and show me X" would be
+        judged complete as soon as Settings is open, or never."""
+        if not self.cfg.show:
+            return ""
+        shown = "; ".join(self.shown[-6:]) or "nothing yet"
+        return ("\nDrawn for the user on an overlay that is not in the screenshot: " + shown
+                + ". If the task also asks to show or point out something, that part is complete only if it is listed here.")
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
@@ -774,7 +793,7 @@ class Brain:
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
-            + await self._app_state(frame),
+            + self._shown_state() + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -793,7 +812,8 @@ class Brain:
         if frame is None:
             return None
         answers = await self._decide(
-            [dq.step_done()], text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            [dq.step_done()], text=f"Task: {self.task}\nExpected effect: {summary}" + self._shown_state()
+            + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -824,7 +844,7 @@ class Brain:
             self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            return RunResult("error", error=NO_FRAMES)
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
         else:
@@ -862,6 +882,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            shown_before = len(self.shown)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -898,6 +919,14 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            if self._done_summary is not None and self.shown and not self._acted:
+                # Only showed something: the app did not change, so the
+                # screenshot has no effect to verify (the overlay is not in it).
+                result.status, result.summary = "done", self._done_summary
+                break
+            if len(self.shown) > shown_before and self._done_summary is None:
+                self.feedback.append("The user sees your drawings; your screenshot never does. Do not draw them again: "
+                                     'if the request is complete write done "summary", else continue.')
             if self._done_summary is not None:
                 summary = self._done_summary
                 p = await self._verify_done(summary) if self.cfg.verify_done else None

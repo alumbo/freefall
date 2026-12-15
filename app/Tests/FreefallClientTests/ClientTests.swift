@@ -566,6 +566,15 @@ import Testing
         #expect(BuddyState(label: "whatever") == .idle)
     }
 
+    @Test func listeningShowsOnlyWhileTheMicrophoneIsOpen() {
+        let m = BuddyModel()
+        m.setLabel("Listening")  // what the brain sends on connect
+        #expect(m.state == .idle && m.labelText.isEmpty)
+        m.micOpen = true
+        m.setLabel("Listening")
+        #expect(m.state == .listening && m.labelText == "Listening")
+    }
+
     @Test func confirmationCountsDownPausesOnHoverAndTimesOutToNo() {
         let m = BuddyModel()
         var answer: Bool?

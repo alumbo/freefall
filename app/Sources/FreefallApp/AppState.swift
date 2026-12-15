@@ -160,21 +160,22 @@ final class AppState: ObservableObject {
     }
 
     @Published var status: ConnectionStatus = .off
+    /// What the brain is doing; `.idle` when it is only ready (it calls that "Listening").
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
-    @Published var listening = false
-    @Published var live = false
+    @Published var listening = false { didSet { overlay.model.micOpen = live || listening } }
+    @Published var live = false { didSet { overlay.model.micOpen = live || listening } }
     @Published var liveDetail: String?
+    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
+    @Published var speechModel: String {
+        didSet {
+            guard speechModel != oldValue else { return }
+            defaults.set(speechModel, forKey: "speechModel")
+            brainSettingsChanged()
+        }
+    }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
-    /// Hands-free listening: the word that starts a request (Settings > Voice)
-    /// and other spellings speech-to-text gives it, saved from a test.
-    @Published var wakeWord: String { didSet { defaults.set(wakeWord, forKey: "wakeWord") } }
-    @Published var wakeSpellings: [String] { didSet { defaults.set(wakeSpellings, forKey: "wakeSpellings") } }
-    @Published var wakeTest: WakeTest = .idle
-
-    enum WakeTest: Equatable { case idle, listening, heard(String, matches: Bool), failed(String) }
-
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -192,7 +193,6 @@ final class AppState: ObservableObject {
     var session: ClientSession?
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
-    private var wakeTestTimeout: DispatchWorkItem?
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
@@ -214,9 +214,8 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
+        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? (d.bool(forKey: "localSpeech") && d.string(forKey: "speechModel") == nil ? "parakeet:v3" : "")
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
-        wakeWord = WakeWord.clean(d.string(forKey: "wakeWord") ?? "")
-        wakeSpellings = d.stringArray(forKey: "wakeSpellings") ?? []
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -240,11 +239,11 @@ final class AppState: ObservableObject {
 
     /// What the Live switch starts, given the model and the saved keys.
     var liveSpec: String {
-        LiveProviders.forApp(liveProvider, provider: provider, hasKey: { KeychainStore.has(account: $0) })
+        LiveProviders.forApp(liveProvider, provider: provider, localSpeech: !speechModel.isEmpty, hasKey: { KeychainStore.has(account: $0) })
     }
 
     var liveHint: String {
-        liveSpec == LiveProviders.handsFree ? "Hands-free: say \u{201C}\(wakeWord), \u{2026}\u{201D}" : "Talk while it watches and acts"
+        LiveProviders.isHandsFree(liveSpec) ? "Just talk, then pause" : "Talk while it watches and acts"
     }
 
     // MARK: - What leaves the Mac
@@ -271,7 +270,10 @@ final class AppState: ObservableObject {
 
     /// Something is going out right now: a task or a confirmation, push to
     /// talk, or Live. Otherwise frames stay with the brain on this Mac.
-    var isSharingNow: Bool { live || listening || wakeTest == .listening || label != .idle }
+    var isSharingNow: Bool { live || listening || label != .idle }
+
+    /// The word to show: "Listening" only while the microphone is open.
+    var shownLabel: BuddyState { label == .idle && (live || listening) ? .listening : label }
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
@@ -350,6 +352,7 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     private var connectionAttempt = UUID()
+    private var askedAccessibility = false
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
@@ -379,7 +382,8 @@ final class AppState: ObservableObject {
         }
         brainNote = brain.running ? nil : "Starting the brain"
         let accounts = keyAccountsForBrain
-        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
+        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec,
+                     stt: speechModel.isEmpty ? nil : speechModel, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
             switch outcome {
@@ -442,7 +446,7 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
-            if self.live { self.startLive(s) }  // a reconnect keeps Live on
+            if self.live { s.startLive(provider: self.liveSpec) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -450,26 +454,23 @@ final class AppState: ObservableObject {
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
-            self.endWakeTest(.failed("Freefall lost its brain. Try again."), notify: false)
-        }
-        s.events.liveTranscript = { [weak self, weak s] t in
-            guard let self, let s, self.session === s, self.wakeTest == .listening, t.role == "user" else { return }
-            self.endWakeTest(.heard(t.text, matches: t.wake ?? false), notify: false)
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             if !l.on {
-                self.endWakeTest(.failed(l.error ?? "Heard nothing. Try again."), notify: false)
                 self.endLive(notify: false)
                 self.liveDetail = l.error  // stays under the switch: why Live went off
-            } else if l.provider == LiveProviders.handsFree {
+            } else if LiveProviders.isHandsFree(l.provider) {
                 self.liveDetail = self.liveHint
             } else {
                 self.liveDetail = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            let s = BuddyState(label: l.label)
+            self?.label = s == .listening ? .idle : s
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
@@ -552,7 +553,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on == live || wakeTest == .listening { return }
+        if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
@@ -575,65 +576,8 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { startLive(session) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: liveSpec) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
-    }
-
-    private func startLive(_ s: ClientSession) {
-        let handsFree = liveSpec == LiveProviders.handsFree
-        s.startLive(provider: liveSpec, wakeWords: handsFree ? WakeWord.words(wakeWord, spellings: wakeSpellings) : nil)
-    }
-
-    /// A new name starts without the old one's spellings.
-    func setWakeWord(_ name: String) {
-        let name = WakeWord.clean(name)
-        guard name != wakeWord else { return }
-        wakeWord = name
-        wakeSpellings = []
-        wakeTest = .idle
-        if live { endLive(notify: true) }  // the brain reads the name when Live starts
-    }
-
-    func addWakeSpelling(_ spelling: String) {
-        wakeSpellings = WakeWord.adding(spelling, to: wakeSpellings)
-        wakeTest = .idle
-    }
-
-    /// Say the wake word once and see how speech-to-text writes it. Starts no task.
-    func startWakeTest() {
-        guard wakeTest != .listening, !live, !listening else { return }
-        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        guard let session, status == .connected else {
-            wakeTest = .failed("Freefall is not connected yet. Try again in a moment.")
-            connect()
-            return
-        }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
-        do { try mic.start() } catch {
-            wakeTest = .failed("Microphone unavailable")
-            return
-        }
-        wakeTest = .listening
-        session.startLive(provider: LiveProviders.handsFree, wakeWords: WakeWord.words(wakeWord, spellings: wakeSpellings), wakeTest: true)
-        wakeTestTimeout?.cancel()
-        let timeout = DispatchWorkItem { [weak self] in self?.endWakeTest(.failed("Heard nothing. Try again."), notify: true) }
-        wakeTestTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
-    }
-
-    func endWakeTest(_ result: WakeTest, notify: Bool) {
-        guard wakeTest == .listening else { return }
-        wakeTestTimeout?.cancel()
-        wakeTest = result
-        mic.stop()
-        if notify { session?.stopLive() }
-        overlay.model.setMicLevel(0)
-        overlay.model.set(state: .idle)
     }
 
     func endLive(notify: Bool) {
@@ -649,7 +593,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live, wakeTest != .listening else { return }
+        guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
@@ -684,7 +628,17 @@ final class AppState: ObservableObject {
         demoProgress(t)
     }
 
+    /// macOS drops our input: say so and stop, instead of "clicking" in vain.
+    private func inputBlocked() {
+        stop()
+        overlay.model.showError("Allow Accessibility to click and type")
+        guard !askedAccessibility else { return }
+        askedAccessibility = true
+        PermissionsModel.open("Privacy_Accessibility")
+    }
+
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
+        if out.error == Executor.noAccessibility { DispatchQueue.main.async { self.inputBlocked() } }
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)

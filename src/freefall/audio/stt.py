@@ -4,6 +4,8 @@
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   deepseek:asr        DeepSeek /v1/tools/asr (one model, up to 120 s per request)
   gemini:<model>      Google Gemini generateContent with inline WAV audio
+  parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
+                      on this computer, no key (audio/local_speech.py)
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
@@ -18,6 +20,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from .local_speech import LocalTranscription, is_local
 
 
 class MissingSTTKey(RuntimeError):
@@ -159,6 +162,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
+    if is_local(spec):
+        return LocalTranscription(spec)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if vendor == "gemini":

@@ -373,3 +373,41 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_french_open():
+    for text, name in {
+        "Ouvre Chrome.": "Chrome",
+        "ouvre l'application Note": "Note",
+        "Ouvre-moi les Réglages": "Réglages",
+        "Tu peux lancer Spotify s'il te plaît ?": "Spotify",
+        "Lance l’app Google Chrome": "Google Chrome",
+        "Affiche-moi Chrome": "Chrome",
+        "Fiche moi chrome": "chrome",  # how "affiche-moi" is often heard
+    }.items():
+        got = instant.match(text)
+        assert got and (got.kind, got.text, got.or_plan) == ("open", name, True), text
+    for text in ["Ouvre Chrome et va sur Gmail", "Ouvre un nouvel onglet", "Ouvre le mail de Paul",
+                 "Ouvre Gmail dans Chrome", "Lance une recherche", "On ouvre demain", "Fiche technique", "Affiche-moi où est le menu"]:
+        assert instant.match(text) is None, text
+
+
+def test_french_open_of_an_unknown_name_goes_to_the_model(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "x")  # the planner is built, never called
+    async def run():
+        async with client("dry-run") as (ws, s):
+            planned = []
+
+            async def plan(b, t):
+                planned.append(t.title)
+
+            monkeypatch.setattr(s, "plan", plan)
+            await ws.send(frame())
+            await send(ws, "input.text.append", text="Ouvre le Calendrier")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Calendrier"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            await asyncio.wait_for(s.job, 1)
+            assert planned == ["Ouvre le Calendrier"]
+
+    asyncio.run(run())

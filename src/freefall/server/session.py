@@ -12,8 +12,10 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
+from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import MissingSTTKey, make_stt
 from ..brain import BrainConfig
+from ..brain.loop import NO_FRAMES
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -26,6 +28,7 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
+NO_SCREEN = "Freefall cannot see your screen. Allow it in System Settings > Privacy & Security > Screen Recording, then reopen Freefall."
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 
 
@@ -97,6 +100,7 @@ class Session:
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
+        self.opened_app = None  # the name on screen of the last app `open` launched
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
@@ -153,6 +157,11 @@ class Session:
             raise ValueError("mode unavailable on this client")
         if mode == "drive" and not self.consent:
             raise ValueError("drive requires explicit app consent")
+
+    @property
+    def can_show(self):
+        """The client draws points and ink (it lists Guide among its modes)."""
+        return not self.local and "guide" in self.modes
 
     def scripted_ok(self, mode):
         """May a scripted model (fake:) send input in `mode`? Dry-run and
@@ -271,6 +280,9 @@ class Session:
                 "error", code="audio",
                 message="Voice needs an OpenAI key, or DeepSeek as your model. You can still type.",
             )
+        except LocalSpeechError as exc:
+            self.last_error = str(exc)
+            await self.emit("error", code="audio", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
@@ -337,7 +349,7 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"), d.get("wake_words"), d.get("wake_test") is True)
+                await self.live_start(d.get("provider"))
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -435,6 +447,7 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                show=self.can_show and not guide,
             ),
         )
         if self.state:
@@ -449,7 +462,7 @@ class Session:
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, hint=None):
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -472,6 +485,8 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if hint:
+            b.hints.append(hint)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -497,13 +512,13 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
+            self.tasks.note(NO_SCREEN if result.error == NO_FRAMES else result.summary or result.status, t.id)
             if result.status != "done":
                 self.stopped.add(t.id)
                 await self.emit(
                     "error",
                     code=result.status,
-                    message="Task ended without verification",
+                    message=NO_SCREEN if result.error == NO_FRAMES else "Task ended without verification",
                 )
         except TimeoutError:
             message = "Task exceeded its time limit"
@@ -520,6 +535,7 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "no_accessibility": "macOS blocks clicks and keys; allow Freefall in System Settings > Privacy & Security > Accessibility",
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
@@ -559,6 +575,13 @@ class Session:
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+            if intent.or_plan and failed and (failed[0].extra.get("error") or "").startswith("open_not_found"):
+                # "Ouvre le calendrier": the app has another name on disk.
+                planner = None
+                if not scripted(self.cfg.provider) or self.scripted_ok(self.mode):
+                    planner = self.brain(decider=decider, planning=True)
+                if planner is not None:
+                    return await self.plan(planner, t)
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
@@ -584,7 +607,7 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None, wake_words=None, wake_test=False):
+    async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, handsfree, make_backend
 
         if self.live is not None or self.guard_tripped():
@@ -593,7 +616,7 @@ class Session:
         spec = provider or cfg.live_provider
         try:
             if handsfree.is_hands_free(spec):
-                agent = handsfree.create(self, cfg, wake_words, wake_test)
+                agent = await handsfree.create(self, cfg, spec)
                 await agent.start()
                 await self.live_started(agent)
                 return

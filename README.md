@@ -130,7 +130,8 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
-- **Hands-free with DeepSeek.** DeepSeek has no realtime voice API, so `deepseek:hands-free` works one sentence at a time: say "Freefall" and what you want, and after a short pause it becomes a normal task for your model. "Freefall, stop" ends the task. Pick another wake word in Settings > Voice; **Test** there shows how speech-to-text writes it, and one click accepts that spelling too. The app uses it when DeepSeek is your model and no Gemini key is saved. To find the wake word, everything said near the microphone goes to DeepSeek while Live is on; sentences without it are dropped and never shown or stored by Freefall.
+- **Live with DeepSeek.** DeepSeek has no realtime voice API, so `deepseek:hands-free` works one sentence at a time: talk, and after a short pause the sentence becomes a normal task for your model, which does nothing when it was not meant for it. "Stop" ends the running task. Freefall answers in its speech bubble only, so it does not hear itself. The app uses this when DeepSeek is your model and no Gemini key is saved. Everything said near the microphone goes to DeepSeek while Live is on.
+- **Live with speech recognition on this Mac.** Settings > Voice > Speech recognition downloads a model and uses it for the talk keys and for Live (`local:hands-free`), with any model and no speech key. It works one sentence at a time like DeepSeek's. Your voice stays on the Mac; the text of every sentence said while Live is on still goes to your model. Models: Parakeet TDT 0.6B v3 (recommended, 670 MB, 25 European languages; a copy already downloaded by Handy is reused), Canary 180M Flash (580 MB, French, English, German or Spanish, following your Mac's language), Whisper Small (250 MB) and Whisper Large v3 Turbo (1.1 GB, slow on Intel Macs). Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files come from istupakov and onnx-community on Hugging Face.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
@@ -185,6 +186,8 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Background (app default) | Acts in the app it is working on through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
 | Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
+
+Background and Drive can show as well as act: ask "where is the brightness setting?" and Freefall answers and points or draws instead of clicking; ask "open System Settings and show me brightness" and it does both. Live mode draws too. Use Guide when you want a guarantee that nothing is clicked.
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
@@ -269,7 +272,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr` or `gemini:<model>`. `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer `parakeet:v3`, `canary:180m-flash`, `whisper:small` or `whisper:turbo` (`pip install -e '.[local-speech]'`, then `freefall speech-model install <model>`; Python 3.12 or 3.13). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
@@ -309,7 +312,7 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
-point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
+point X Y ["label"] | point #N ["label"]                     (any mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
 

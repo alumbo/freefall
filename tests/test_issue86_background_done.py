@@ -109,3 +109,22 @@ def test_session_brain_knows_background_mode_and_the_reported_front_app():
         assert not s.brain().cfg.background
     finally:
         s.tasks.close()
+
+
+def test_done_after_open_accepts_the_name_the_client_says_the_app_shows():
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    s = Session(Config(provider="fake:demo", decider="fake"))
+    try:
+        s.mode = "drive"
+        b = s.brain()
+        b._opened = "Calendar"
+        s.state["frontmost_app"] = "Calendrier"
+        assert b._app_check()
+        s.opened_app = "Calendrier"
+        assert b._app_check() is None
+        s.state["frontmost_app"] = "Safari"
+        assert b._app_check()
+    finally:
+        s.tasks.close()

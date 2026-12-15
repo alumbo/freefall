@@ -47,6 +47,28 @@ public enum OpenTarget: Equatable, Sendable {
         for dir in appDirectories(home: home) {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
         }
-        return nil
+        // Not an exact name: one app, and only one, that has all these words
+        // ("chrome" is Google Chrome, "note" is Notes).
+        var close: [String] = []
+        for dir in appDirectories(home: home) {
+            close += list(dir).filter { $0.lowercased().hasSuffix(".app") && matches(n, app: $0, allWords: false) }
+                .map { dir + "/" + $0 }
+        }
+        return close.count == 1 ? .app(path: close[0]) : nil
+    }
+
+    /// Does a spoken `name` mean the app called `app`? Case and a final "s"
+    /// do not count. `allWords`: every word of the app's name must be said.
+    public static func matches(_ name: String, app: String, allWords: Bool) -> Bool {
+        func words(_ s: String) -> Set<String> {
+            let low = s.lowercased()
+            return Set((low.hasSuffix(".app") ? String(low.dropLast(4)) : low).split(whereSeparator: \.isWhitespace).map(singular))
+        }
+        let said = words(name), have = words(app)
+        return !said.isEmpty && (allWords ? said == have : said.isSubset(of: have))
+    }
+
+    private static func singular(_ w: Substring) -> String {
+        w.count > 3 && w.hasSuffix("s") ? String(w.dropLast()) : String(w)
     }
 }

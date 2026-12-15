@@ -329,3 +329,56 @@ def test_scripted_planner_may_guide():
 @pytest.mark.parametrize("lines", [parse_all('say "x"\npoint 1 1\ncircle 1 1 1\nclear\n', width=W, height=H)])
 def test_showing_lines_are_not_mutating(lines):
     assert all(c.verb not in MUTATING for c in lines)
+
+
+# ------------------------------------------------- showing while able to act
+def show_brain(script, step_done=0.0, **cfg):
+    from freefall.decide.fake import FakeDecider
+
+    brain, rec = guide_brain(script)
+    brain.decider = FakeDecider({"risk": 0, "step_done": step_done})
+    brain.cfg = BrainConfig(**{"show": True, "dry_run": False, "max_turns": 3, "replan_check": False,
+                               "app_response_timeout_s": 0.01, **cfg})
+    return brain, rec
+
+
+def test_acting_prompt_offers_drawing_only_when_the_client_can_draw():
+    assert "circle X Y R" not in system_prompt()
+    both = system_prompt(NORM1000, show=True, elements=True)
+    assert "click X Y" in both and "circle X Y R" in both and 'point #N "label"' in both
+    assert "radius R (on the grid)" in both and "pixels in the attached screenshot" not in both
+
+
+def test_a_question_in_an_acting_mode_is_shown_and_done_without_verification():
+    brain, rec = show_brain('say "Up here."\npoint 40 18 "Search"\ncircle 40 18 10\ndone "showed search"\n')
+    result = asyncio.run(brain.run("where do I search"))
+    assert result.status == "done" and result.turns == 1  # step_done would have said 0.0
+    assert rec.seen[:3] == ['say "Up here."', 'point 40 18 "Search"', "circle 40 18 10"]
+
+
+def test_one_task_can_act_then_show():
+    brain, rec = show_brain(["click 40 18\n", 'circle 40 18 10\ndone "opened and circled it"\n'],
+                            step_done=0.9, early_done_threshold=None)
+    result = asyncio.run(brain.run("open search and show me the field"))
+    assert rec.seen[:2] == ["click 40 18", "circle 40 18 10"]
+    assert result.status == "done" and result.verified_p == 0.9  # it acted: still verified
+    assert "circle 40 18 10" in brain._shown_state()
+
+
+def test_drawing_without_done_tells_the_planner_not_to_repeat_it():
+    brain, rec = show_brain(["circle 40 18 10\n", 'done "shown"\n'])
+    result = asyncio.run(brain.run("where do I search"))
+    assert result.status == "done" and result.turns == 2
+    assert "Do not draw them again" in brain.provider.calls[1]["messages"][1].content
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_session_offers_drawing_to_clients_that_have_guide(mode):
+    from freefall.server.session import Session
+    from freefall.config import Config
+
+    s = Session(Config(provider="fake", decider="local"), ws=None)
+    s.local, s.mode, s.modes = False, mode, {"dry-run", mode}
+    assert not s.brain().cfg.show
+    s.modes.add("guide")
+    assert s.brain().cfg.show and not s.brain().cfg.guide

@@ -1,6 +1,7 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands: a small grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    ouvre|lance|affiche <app>  -> the same, in French; an unknown name goes to the model
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-
@@ -36,6 +37,13 @@ MAX_OPEN_CHARS = 60
 _TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
+_FR_OPEN = re.compile(
+    r"^(?:(?:est-ce que )?(?:tu peux|peux-tu|tu pourrais|pourrais-tu)\s+(?:m'|me\s+)?)?"
+    r"(?:ouvre|ouvres|ouvrir|ouvrez|lance|lances|lancer|lancez|démarre|démarres|démarrer|affiche|affiches|afficher|affichez|"
+    r"fiche(?=[\s-]moi\b))(?:[\s-]moi)?\s+(.+)$", re.I)
+_FR_FILLER = re.compile(r"^(?:l'|le\s+|la\s+|les\s+)?(?:application|appli|app|logiciel|dossier)\s+|^(?:l'|le\s+|la\s+|les\s+|mon\s+|ma\s+|mes\s+)", re.I)
+_FR_TASKY = re.compile(r"\b(et|puis|ensuite|dans|sur|avec|pour|depuis|après|avant|qui|que|du|de|des|au|un|une|nouvel|nouvelle|"
+                       r"onglet|fenêtre|où|comment|fichier|lien|page|site|ça|cela)\b|[,;:!?]", re.I)
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
@@ -65,6 +73,7 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    or_plan: bool = False  # open: when no app has that name, let the model try
 
 
 def _clean(text: str) -> str:
@@ -128,6 +137,14 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         ):
             return None
         return Intent("open", text=name)
+
+    m = _FR_OPEN.match(re.sub(r",?\s+s'il (?:te|vous) pla[iî]t\s*\??$", "", s, flags=re.I))
+    if m:
+        name = _FR_FILLER.sub("", m.group(1).strip(), count=1).strip()
+        if (not name or len(name) > MAX_OPEN_CHARS or len(name.split()) > 4 or not _OPEN_NAME.match(name)
+                or _FR_TASKY.search(name)):
+            return None
+        return Intent("open", text=name, or_plan=True)
 
     m = _SCROLL.match(low)
     if m:
