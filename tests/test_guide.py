@@ -382,3 +382,11 @@ def test_session_offers_drawing_to_clients_that_have_guide(mode):
     assert not s.brain().cfg.show
     s.modes.add("guide")
     assert s.brain().cfg.show and not s.brain().cfg.guide
+
+
+def test_prompt_answers_conversational_questions_with_a_tooltip():
+    text = system_prompt(sketch=True)
+    assert 'tooltip X Y "short answer"' in text and 'done "Answered"' in text
+    assert 'say' in system_prompt() and 'tooltip' not in system_prompt()
+    from freefall.live import handsfree
+    assert 'tooltip X Y' in handsfree.OPEN_MIC and 'done "Answered"' in handsfree.OPEN_MIC

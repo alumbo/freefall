@@ -56,6 +56,9 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
+            if !model.sketch.isEmpty {
+                SketchLayer(shapes: model.sketch, origin: origin, time: pose.time).equatable()
+            }
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
             if !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in

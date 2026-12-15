@@ -25,11 +25,11 @@ from ..config import split_spec
 from ..providers.base import ProviderError
 
 OPEN_MIC = (
-    "This request came from an always-open microphone. It may be people talking to each other, a video, or "
-    "thinking aloud. If it does not ask you to do something on this Mac or ask you a question, do nothing and "
-    'answer only: done "Not for me". Speech recognition makes mistakes, often on the first word: when the words '
-    "sound like a short order about an app or the screen (\"fish me Chrome\" is French \"affiche-moi Chrome\"), "
-    "carry out the likely order."
+    "Always-open microphone: this may be other people, a video or thinking aloud. If it is a question you can "
+    "answer in words, not something to change on this Mac, do nothing else: answer briefly with tooltip X Y "
+    '\"...\" when offered (else say "..."), then done "Answered". If it asks no question and no action on this '
+    'Mac, do nothing and write only done "Not for me". Speech recognition errs on first words: when it sounds '
+    'like a short app/screen order ("fish me Chrome" = French "affiche-moi Chrome"), do the likely order.'
 )
 RATE = 24_000
 HANGOVER_MS = 700  # a pause inside a sentence must not end it

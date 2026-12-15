@@ -681,6 +681,7 @@ extension Step {
         case .arrow: return "Drew an arrow"
         case .highlight: return "Highlighted"
         case .clearInk: return "Cleared the drawings"
+        case .sketch(let s): return s.text.isEmpty ? "Drew" : "Drew \"\(s.text.replacingOccurrences(of: "\n", with: " "))\""
         default: return line
         }
     }

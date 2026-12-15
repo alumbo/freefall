@@ -25,38 +25,45 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import MAX_LABEL_CHARS, POINTER, SHOW_VERBS, Command, Rejected, parse_line, quote
+from ..commands import GRID, MAX_LABEL_CHARS, POINTER, SHOW_VERBS, SKETCH_VERBS, Command, Rejected, grid_to_frame, parse_line, quote
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+LIVE_PROMPT = f"""You are Freefall, a voice/screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see the screen (~1 fps; newest = current). Act as soon as clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words; never read coordinates.
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+- act(lines): run command lines in order:
+  click @"target"  double @"target"  move @"target"  scroll @"target" 0 5  type "text"  press enter  press {"ctrl" if sys.platform == "win32" else "cmd"}+a  wait 300
+  @"target" is a short visible-element description ("search field", "Search button"); find refs (@t1) work too. Never write pixel coordinates. Fill a field: click @"field", type "text", press enter if it submits.
+- find(target): locate an element; returns ref t1.
+- check(question): fast yes/no verifier about the current screen.
+- say(text): short message in the on-screen bubble (things to read / non-action replies).
+- task(op, text): delegate (planner runs a long/multi-app job; you get a note when done), add, status, stop.
 
-Tools:
-- act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
-  To fill a field: click @"the field", then type "text", then press enter if it should submit.
-- find(target): check whether an element exists and where; returns a ref like t1.
-- check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
-- say(text): show a short message on screen (for things the user must read).
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+Question you can answer in words, not a computer action ("Do you hear me?"): don't call act for anything else; answer aloud briefly and call say(text) (or one tooltip line when free drawing is offered).
+If a tool fails, fix it or tell the user briefly. Follow corrections. Spelled letters ("J E V") mean that exact word."""
 
-If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
-
-# Added when the client can draw (Session.can_show).
 LIVE_SHOW_PROMPT = """
+Show lines in act (draw only, never click; all modes):
+point @"target" "label"    circle @"target"    highlight @"target"    arrow @"from" @"to"    clear
+- Where/how/show requests: answer aloud + <=3 of these; don't click. Act requests: act without decorations. Both: act first, then draw on the new screen.
+- Marks fade in seconds and never appear in video; don't check or repeat them.
+- Guide refusals: tell the user what to do instead."""
 
-act also takes show lines. They only draw on the user's screen, in every mode; they never click:
-    point @"target" "label"    circle @"target"    highlight @"target"    arrow @"from" @"to"    clear
-- When the user asks where something is, how to do something, or to be shown something, answer aloud and show it with one to three of these. Do not click it for them.
-- When the user asks you to do something, do it, without decorative drawings. If they want both ("open Settings and show me brightness"), act first, then draw once the new screen is there.
-- Drawings fade after a few seconds and never appear in the video: do not check for them or repeat them.
-- If lines are refused because of Guide mode, show the user what to do instead."""
+LIVE_SKETCH_PROMPT = """
+Free drawing in act (X Y on 0-1000 grid; 0 0 top-left, 1000 1000 bottom-right):
+board X Y W H [dark]    box|ellipse X Y W H "label" [COLOR] [fill]
+line X1 Y1 X2 Y2 [COLOR] [arrow]    draw X1 Y1 X2 Y2 ... [COLOR] [fill] (2-64 pts)
+polygon X1 Y1 X2 Y2 X3 Y3 ... [COLOR] [fill] (3-64 pts, closed)
+text X Y "words" [COLOR] [small|large]    tooltip X Y "short answer" [COLOR] [small|large]
+COLOR: red orange yellow green blue purple gray black white (omit for default).
+- Use when asked to draw/sketch/diagram or a picture explains better; a few act calls, talk as it appears.
+- Question, not a computer action ("Do you hear me?"): call act with one tooltip X Y "short answer" near screen centre and nothing else; you may speak the same short answer.
+- Default no board, discreet, app shows through; board only for diagrams with boxes+arrows, sized to fit, never covering the whole screen.
+- Picture: no board, no part labels; silhouette first with polygon/draw fill, then details; compact, 2-4 colours.
+- Diagram: boxes with gaps, edge-to-edge arrows, then text; never overlap text.
+- Drawing stays until clear or Esc; not in video, so remember it. Clear before acting in an app or drawing something unrelated."""
 
 TOOLS = [
     ToolSpec(
@@ -80,7 +87,7 @@ TOOLS = [
     ),
     ToolSpec(
         "say",
-        "Show a short message to the user on screen.",
+        "Short on-screen message bubble (non-action replies or things to read).",
         {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     ),
     ToolSpec(
@@ -98,10 +105,12 @@ TOOLS = [
 ]
 
 SHOW_LINE = re.compile(r"(?:ink\s+)?(point|circle|highlight|arrow)\s+(@.*)$", re.I | re.S)
+DRAWING = SKETCH_VERBS | {"rect", "oval"}
+MAX_ACT_LINES = 40  # a drawing is many short lines
 MAX_CIRCLE_PX = 80  # a wider element is outlined with a box instead
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
-SHOWING = {"point", "circle", "highlight", "arrow", "clear"}  # first word of a resolved show line
+SHOWING = {"point", "circle", "highlight", "arrow", "clear"} | SKETCH_VERBS  # first word of a resolved show line
 
 
 @dataclass
@@ -189,7 +198,8 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT + (LIVE_SHOW_PROMPT if self.s.can_show else ""), TOOLS)
+        await self.backend.connect(LIVE_PROMPT + (LIVE_SHOW_PROMPT if self.s.can_show else "")
+                                   + (LIVE_SKETCH_PROMPT if self.s.can_sketch else ""), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -408,13 +418,21 @@ class LiveAgent:
         show = SHOW_LINE.match(line)
         if show:
             return await self._show_line(show.group(1).lower(), show.group(2).strip())
+        frame = self.s.ring.newest()
+        p = parse_line(line, width=GRID + 1, height=GRID + 1)
+        verb = p.verb if isinstance(p, Command) else p.raw.split(None, 1)[0].lower() if p else ""
+        if verb in DRAWING:
+            if isinstance(p, Rejected):
+                return None, f"bad line {line!r}: {p.reason}"
+            if frame is None:
+                return None, "no screen yet"
+            return grid_to_frame(p, frame.width, frame.height).raw, None
         m = REF.search(line)
         if m:
             f, err = await self._target(m)
             if f is None:
                 return None, err
             return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
-        frame = self.s.ring.newest()
         p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
             return None, f"bad line {line!r}: {p.reason}"
@@ -436,7 +454,7 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
-            for line in lines[:12]:
+            for line in lines[:MAX_ACT_LINES]:
                 resolved, err = await self._resolve_line(line.strip())
                 if err:
                     return {"ok": False, "done": done, "error": err}

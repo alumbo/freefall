@@ -3,7 +3,7 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// `freefall-client overlay-demo [--state listening|thinking|working|waiting|paused|error|done|all] [--seconds N] [--sheet]
+/// `freefall-client overlay-demo [--state listening|thinking|working|waiting|paused|error|done|sketch|all] [--seconds N] [--sheet]
 ///                   [--theme light|dark] [--frame-file PATH]`
 ///
 /// Shows the real overlay over its own stage window (so screenshots contain
@@ -85,6 +85,19 @@ enum OverlayDemo {
             at(0.6) { m.setLabel("Paused") }
         case "error":
             at(0.6) { m.showError("Can't find Search") }
+        case "sketch":
+            // The lines a model writes, through the same parser and mapping.
+            let map = Mapping(shotW: 600, shotH: 360, display: DisplayGeometry(
+                id: 1, x: stageRect.minX, y: top, widthPt: 600, heightPt: 360, scale: 1))
+            at(0.3) {
+                for line in OverlayDemo.sketch {
+                    if case .sketch(let l)? = CommandParser.parse(line, width: 600, height: 360)?.command {
+                        m.add(ClientSession.shape(l, mapping: map))
+                    } else {
+                        print("bad demo line: \(line)")
+                    }
+                }
+            }
         case "done":
             at(0.2) { m.fly(to: button); card.query = "Jev" }
             at(1.3) { card.result = "Results for Jev"; m.set(state: .done); m.say("Found Jev. One result.") }
@@ -106,6 +119,24 @@ enum OverlayDemo {
         finish(after: seconds)
         app.run()
     }
+
+    static let sketch = [
+        "board 10 10 580 250",
+        #"text 30 22 "How DNS works" large"#,
+        #"box 30 100 120 60 "Browser" blue fill"#,
+        #"ellipse 235 90 130 80 "DNS resolver" purple"#,
+        #"box 450 100 120 60 "Web server" yellow fill"#,
+        "line 152 118 236 118 arrow",
+        "line 364 130 448 130 green arrow",
+        #"text 160 62 "1. name?" small"#,
+        "draw 60 190 100 215 160 190 220 215 280 190 340 215 red",
+        #"text 350 195 "freehand\nstroke" gray"#,
+        "board 10 270 280 80 dark",
+        #"box 25 285 110 50 "Default" fill"#,
+        #"text 150 298 "on dark""#,
+        #"box 310 285 120 50 "Over an app""#,
+        "draw 470 330 500 280 530 330 orange fill",
+    ]
 
     static func window(_ rect: NSRect) -> NSPanel {
         let w = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

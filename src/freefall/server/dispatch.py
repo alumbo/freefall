@@ -8,8 +8,10 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain, same_app
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, SKETCH_VERBS, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
+
+MAX_SKETCH = 120  # drawn lines kept for the planner; the client keeps as many (BuddyModel.maxSketch)
 
 
 def target(cmd, frame):
@@ -143,6 +145,13 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        if cmd.verb in SKETCH_VERBS and not s.can_sketch:
+            return ExecResult(cmd, error="this client cannot draw")
+        if cmd.verb in MUTATING and s.mode != "dry-run" and s.sketch and s.sketch_task != s.current:
+            # A new task is about to change the screen: the old drawing would
+            # cover it. (A task that draws on purpose keeps its own drawing.)
+            s.sketch.clear()
+            await s.emit("ink.draw", shape="clear", params={})
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -172,6 +181,12 @@ class WireSink(Executor):
         if cmd.verb == "open":
             app = (reply.get("observed") or {}).get("app")
             s.opened_app = app if isinstance(app, str) else None
+        if cmd.verb == "clear":
+            s.sketch.clear()
+        elif cmd.verb in SKETCH_VERBS:
+            s.sketch.append((cmd, (frame.width, frame.height)))
+            del s.sketch[:-MAX_SKETCH]
+            s.sketch_task = s.current
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)

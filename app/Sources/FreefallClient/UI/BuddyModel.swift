@@ -96,6 +96,9 @@ public final class BuddyModel: ObservableObject {
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
+    /// Free drawing: stays until `clear`, Esc or a task that acts.
+    @Published public private(set) var sketch: [Sketch] = []
+    public static let maxSketch = 120  // as many as the brain remembers (dispatch.MAX_SKETCH)
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
@@ -187,8 +190,18 @@ public final class BuddyModel: ObservableObject {
         if ink.count > 24 { ink.removeFirst(ink.count - 24) }
     }
 
+    /// Shapes draw themselves one after the other, at most 1.5 s behind.
+    public func add(_ shape: Sketch, now t: Double = BuddyModel.now) {
+        var s = shape
+        s.start = min(max(t, sketch.last.map { $0.start + $0.duration } ?? t), t + 1.5)
+        if Theme.Motion.reduce { s.start = t; s.duration = 0 }
+        sketch.append(s)
+        if sketch.count > Self.maxSketch { sketch.removeFirst(sketch.count - Self.maxSketch) }
+    }
+
     /// `clear`, and Esc: every drawing goes at once.
     public func clearInk() {
+        if !sketch.isEmpty { sketch.removeAll() }
         if !ink.isEmpty { ink.removeAll() }
         holdUntil = nil
     }

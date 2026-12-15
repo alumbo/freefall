@@ -187,7 +187,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
 | Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
-Background and Drive can show as well as act: ask "where is the brightness setting?" and Freefall answers and points or draws instead of clicking; ask "open System Settings and show me brightness" and it does both. Live mode draws too. Use Guide when you want a guarantee that nothing is clicked.
+Background and Drive can show as well as act: ask "where is the brightness setting?" and Freefall answers and points or draws instead of clicking; ask "open System Settings and show me brightness" and it does both. Ask for a drawing ("explain DNS with a diagram") in any mode and it sketches boxes, arrows, freehand strokes and text over your screen; the drawing stays until you press Esc, ask to clear it, or start a task that acts. Live mode draws too. Use Guide when you want a guarantee that nothing is clicked.
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
@@ -314,6 +314,11 @@ press #N            type #N "text"      focus #N             (accessibility elem
 open "Safari"       open "Downloads"                        (open an app or a folder)
 point X Y ["label"] | point #N ["label"]                     (any mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
+board X Y W H [dark]                    box|ellipse X Y W H ["label"] [COLOR] [fill]
+line X1 Y1 X2 Y2 [COLOR] [arrow]        draw X1 Y1 X2 Y2 ... [COLOR] [fill]
+polygon X1 Y1 X2 Y2 X3 Y3 ... [COLOR] [fill]                 (closed, 3-64 points)
+text X Y "words" [COLOR] [small|large]    tooltip X Y "short answer" [COLOR] [small|large]  (overlay UI, on demand)
+                                                             (free drawing: stays until clear or Esc)
 ```
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.

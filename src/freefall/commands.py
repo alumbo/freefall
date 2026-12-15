@@ -17,6 +17,12 @@ One command per line; a line is executed as soon as its newline arrives.
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an
                                                      `ink ` prefix is accepted)
+    board X Y W H [dark]            box X Y W H ["label"] [COLOR] [fill] [small|large]
+    line X1 Y1 X2 Y2 [COLOR] [arrow]    ellipse (as box)
+    draw X1 Y1 X2 Y2 ... [COLOR] [fill]     polygon X1 Y1 X2 Y2 X3 Y3 ... [COLOR] [fill]
+    text X Y "words" [COLOR] [small|large]  tooltip X Y "short answer" [COLOR] [small|large]
+                                                    (free drawing: stays on the
+                                                     overlay until `clear`)
 
 Coordinates are screenshot pixels. Element lines are valid only when the
 parser has the element table the model was shown (`elements=`); the id must
@@ -28,21 +34,37 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Union
 
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
+# Free drawing (diagrams, sketches): the words each verb takes after its numbers.
+SKETCH_OPTIONS = {
+    "line": {"arrow"}, "box": {"fill", "small", "large"}, "ellipse": {"fill", "small", "large"},
+    "draw": {"fill"}, "polygon": {"fill"}, "text": {"small", "large"}, "tooltip": {"small", "large"},
+    "board": {"dark", "light"},
+}
+SKETCH_VERBS = set(SKETCH_OPTIONS)
+SKETCH_COLORS = {"red", "orange", "yellow", "green", "blue", "purple", "gray", "black", "white"}
+SKETCH_USAGE = {
+    "line": "line needs X1 Y1 X2 Y2", "box": "box needs X Y W H", "ellipse": "ellipse needs X Y W H",
+    "draw": "draw needs X1 Y1 X2 Y2 ... (2-64 points)", "polygon": "polygon needs X1 Y1 X2 Y2 X3 Y3 ... (3-64 points)",
+    "text": 'text needs X Y "words"', "tooltip": 'tooltip needs X Y "words"', "board": "board needs X Y W H",
+}
+MAX_SKETCH_POINTS = 64
+MAX_SKETCH_TEXT = 300
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
     "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink",
-} | INK_VERBS
+} | INK_VERBS | SKETCH_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
     "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
-    "finish": "done", "write": "type",
+    "finish": "done", "write": "type", "rect": "box", "oval": "ellipse",
 }
 # Commands that change the outside world (used by safety and timing).
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
@@ -52,7 +74,7 @@ MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Showing lines, allowed in every mode: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
-SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS
+SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS | SKETCH_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"}
 # Lines with screenshot coordinates (grid conversion, stale checks).
@@ -308,6 +330,74 @@ def _ink_line(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bou
     return Command("highlight", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
 
+_QUOTED = re.compile(r'"(?:\\.|[^"\\])*"', re.S)
+
+
+def _sketch_line(verb: str, rest: str, raw: str, index: int, in_bounds) -> Parsed | None:
+    """Free drawing lines. args: `v` (the numbers, x and y alternating),
+    `text`, `color` (None = automatic) and `opts`. Without a leading number
+    the line ("Draw a cat", "text me") is prose."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    if not re.match(_NUM, rest):
+        return None
+    text, quoted = "", _QUOTED.search(rest)
+    if quoted:
+        text = _unquote(quoted.group()).replace("\t", " ")
+        rest = rest[:quoted.start()] + " " + rest[quoted.end():]
+    tokens = [t for t in re.split(r"[\s,:]+", rest) if t]
+    count = next((i for i, t in enumerate(tokens) if not re.fullmatch(_NUM, t)), len(tokens))
+    v = _nums(tokens, count)
+    want = {"text": 2, "tooltip": 2}.get(verb, 4)
+    if verb == "draw":
+        count_ok = 4 <= count <= 2 * MAX_SKETCH_POINTS and count % 2 == 0
+    elif verb == "polygon":
+        count_ok = 6 <= count <= 2 * MAX_SKETCH_POINTS and count % 2 == 0
+    else:
+        count_ok = count == want
+    if v is None or not count_ok:
+        return bad(SKETCH_USAGE[verb])
+    color, opts = None, set()
+    for t in tokens[count:]:
+        w = {"grey": "gray"}.get(t.lower(), t.lower())
+        if w in SKETCH_COLORS and verb != "board":
+            color = w
+        elif w in SKETCH_OPTIONS[verb]:
+            opts.add(w)
+        else:
+            return bad(f"unknown {verb} option {t!r}")
+    if verb in {"text", "tooltip"} and not text.strip():
+        return bad(SKETCH_USAGE[verb])
+    if quoted and verb not in {"text", "tooltip", "box", "ellipse"}:
+        return bad(f"{verb} takes no text; use a text line")
+    if len(text) > MAX_SKETCH_TEXT or any(unicodedata.category(c) == "Cc" and c != "\n" for c in text):
+        return bad(f"drawn text must be 1-{MAX_SKETCH_TEXT} printable chars")
+    points = v if verb in {"line", "draw", "polygon"} else v[:2]
+    if not all(in_bounds(x, y) for x, y in zip(points[::2], points[1::2])):
+        return bad(f"{verb} point outside screenshot")
+    if verb in {"box", "ellipse", "board"} and (v[2] <= 0 or v[3] <= 0):
+        return bad(f"{verb} needs positive W H")
+    if verb == "line" and v[:2] == v[2:]:
+        return bad("line needs two different points")
+    return Command(verb, {"v": v, "text": text, "color": color, "opts": sorted(opts)}, raw, index)
+
+
+def sketch_line(cmd: Command, v: list[int] | None = None) -> str:
+    """The canonical line for a drawing command, with other numbers when given."""
+    a = cmd.args
+    parts = [cmd.verb, *map(str, a["v"] if v is None else v)]
+    if a["text"]:
+        parts.append(quote(a["text"]))
+    return " ".join(parts + ([a["color"]] if a["color"] else []) + a["opts"])
+
+
+def describe_sketch(cmd: Command, size: tuple[int, int], now: tuple[int, int]) -> str:
+    """A line drawn on a frame of `size`, in the numbers of a `now` sized one."""
+    return sketch_line(cmd, [round(n * now[i % 2] / size[i % 2]) for i, n in enumerate(cmd.args["v"])])
+
+
 def parse_line(line: str, *, width: int | None = None, height: int | None = None, index: int = 0,
                elements=None) -> Parsed | None:
     """Parse one line. Returns None for blank lines and prose.
@@ -342,8 +432,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
 
     if verb == "ink":
         sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
-        if not sub or sub.group(1).lower() not in INK_VERBS:
-            return None if m.group(1)[0].isupper() else bad("ink needs circle, arrow, highlight or clear")
+        if not sub or sub.group(1).lower() not in INK_VERBS | SKETCH_VERBS:
+            return None if m.group(1)[0].isupper() else bad("ink needs circle, arrow, highlight, clear or a drawing line")
         verb, rest = sub.group(1).lower(), sub.group(2).strip()
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
@@ -364,6 +454,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
 
     if verb in INK_VERBS:
         return _ink_line(verb, m.group(1), rest, raw, index, in_bounds)
+
+    if verb in SKETCH_VERBS:
+        return _sketch_line(verb, rest, raw, index, in_bounds)
 
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
@@ -545,6 +638,12 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
     the two axes differently). Scroll amounts (DX DY) stay as they are, since
     the grammar defines them as an amount to scroll, not a place.
     """
+    if cmd.verb in SKETCH_VERBS:
+        size, corner = (width, height), cmd.verb in {"box", "ellipse", "board"}
+        v = [(grid_len_to_px if corner and i > 1 else grid_to_px)(n, size[i % 2]) for i, n in enumerate(cmd.args["v"])]
+        out = Command(cmd.verb, {**cmd.args, "v": v}, cmd.raw, cmd.index, source=cmd.raw)
+        out.raw = sketch_line(out)
+        return out
     if cmd.verb not in COORD_VERBS:
         return cmd
     a = dict(cmd.args)

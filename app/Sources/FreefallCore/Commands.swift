@@ -15,6 +15,7 @@ import Foundation
 ///     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
 ///                                                         (overlay ink; `ink `
 ///                                                          prefix accepted)
+///     board, box, ellipse, line, draw, polygon, text   (free drawing, SketchLine)
 ///
 /// Lenient like the Python parser: bullets, numbering, backticks, commas,
 /// `click(10, 20)` and smart quotes are accepted; prose returns nil.
@@ -55,6 +56,8 @@ public enum Command: Equatable, Sendable {
     case arrow(x1: Int, y1: Int, x2: Int, y2: Int)
     case highlight(x: Int, y: Int, w: Int, h: Int)
     case clearInk
+    /// Free drawing, kept on the overlay until `clear`. Never acts.
+    case sketch(SketchLine)
 
     /// The element id for element commands.
     public var element: Int? {
@@ -70,7 +73,7 @@ public enum Command: Equatable, Sendable {
     public var isGuideSafe: Bool {
         switch self {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone, .wait, .inspect,
-             .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk:
+             .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk, .sketch:
             return true
         default:
             return false
@@ -80,7 +83,7 @@ public enum Command: Equatable, Sendable {
     /// Point and ink lines: drawn on the overlay, nothing else.
     public var isShow: Bool {
         switch self {
-        case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk: return true
+        case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk, .sketch: return true
         default: return false
         }
     }
@@ -111,6 +114,7 @@ public enum Command: Equatable, Sendable {
         case .arrow: return "arrow"
         case .highlight: return "highlight"
         case .clearInk: return "clear"
+        case .sketch(let s): return s.kind.rawValue
         }
     }
 
@@ -148,7 +152,7 @@ public enum CommandParser {
     static let verbs: Set<String> = Set([
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
         "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink",
-    ]).union(inkVerbs)
+    ]).union(inkVerbs).union(SketchLine.verbs)
     public static let maxElementID = 100_000
     public static let maxOpenChars = 200
     public static let maxLabelChars = 120
@@ -156,7 +160,7 @@ public enum CommandParser {
         "doubleclick": "double", "double_click": "double", "dblclick": "double",
         "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
         "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
-        "finish": "done", "write": "type",
+        "finish": "done", "write": "type", "rect": "box", "oval": "ellipse",
     ]
     static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
 
@@ -243,10 +247,10 @@ public enum CommandParser {
 
         if verb == "ink" {
             guard let sr = rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression),
-                  inkVerbs.contains(rest[sr].lowercased()),
+                  inkVerbs.union(SketchLine.verbs).contains(rest[sr].lowercased()),
                   rest[sr.upperBound...].first.map({ !$0.isNumber && !$0.isLetter }) ?? true
             else {
-                return verbWord.first?.isUppercase == true ? nil : bad("ink needs circle, arrow, highlight or clear")
+                return verbWord.first?.isUppercase == true ? nil : bad("ink needs circle, arrow, highlight, clear or a drawing line")
             }
             verb = rest[sr].lowercased()
             rest = String(rest[sr.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -273,6 +277,14 @@ public enum CommandParser {
 
         if inkVerbs.contains(verb) {
             return ink(verb: verb, rest: rest, inBounds: inBounds, ok: ok, bad: bad)
+        }
+
+        if let kind = SketchLine.Kind(rawValue: verb) {
+            switch SketchLine.parse(kind, rest, inBounds: inBounds) {
+            case .line(let s): return ok(.sketch(s))
+            case .rejected(let why): return bad(why)
+            case .prose: return nil
+            }
         }
 
         if stringVerbs.contains(verb) {

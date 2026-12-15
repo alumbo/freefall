@@ -1,3 +1,4 @@
+import FreefallCore
 import AppKit
 import SwiftUI
 
@@ -179,5 +180,22 @@ public struct FloatingSurface<S: Shape>: ViewModifier {
 extension View {
     public func floatingSurface<S: Shape>(_ shape: S, material: Material = .ultraThinMaterial) -> some View {
         modifier(FloatingSurface(shape: shape, material: material))
+    }
+}
+
+extension Theme {
+    /// The colours a drawing line can name: mid tones, readable on a light and a dark board.
+    static func sketchColor(_ c: SketchLine.Ink) -> Color {
+        switch c {
+        case .red: return Color(red: 0.88, green: 0.22, blue: 0.22)
+        case .orange: return Color(red: 0.95, green: 0.49, blue: 0.13)
+        case .yellow: return Color(red: 0.97, green: 0.78, blue: 0.16)
+        case .green: return Color(red: 0.13, green: 0.62, blue: 0.36)
+        case .blue: return Color(red: 0.17, green: 0.46, blue: 0.90)
+        case .purple: return Color(red: 0.53, green: 0.34, blue: 0.85)
+        case .gray: return Color(white: 0.52)
+        case .black: return Color(white: 0.08)
+        case .white: return Color(white: 0.98)
+        }
     }
 }

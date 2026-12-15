@@ -183,7 +183,7 @@ public enum EventPlanner {
             return []  // acted on through accessibility, not planned as OS events
         case .open:
             return []  // done through NSWorkspace, not OS input events
-        case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk:
+        case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk, .sketch:
             return []  // drawn on the overlay only: never an OS event
         }
     }

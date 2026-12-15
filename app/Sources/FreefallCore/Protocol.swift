@@ -369,7 +369,11 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_app: String?
     public var pointer: Point
     public var ax_focus: Focus?
-    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil) {
+    /// Free drawing shapes on the overlay: 0 tells the brain the user wiped them.
+    public var drawing: Int?
+    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
+                drawing: Int? = nil) {
+        self.drawing = drawing
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
@@ -563,7 +567,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "sketch"]
     /// The push-to-talk shortcut (hold to talk, let go to send), as shown in
     /// the menu-bar popover, onboarding and Settings. Registered in
     /// FreefallApp/main.swift as Control + Space.

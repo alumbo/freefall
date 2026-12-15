@@ -16,7 +16,7 @@ from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import MissingSTTKey, make_stt
 from ..brain import BrainConfig
 from ..brain.loop import NO_FRAMES
-from ..commands import PIXELS
+from ..commands import PIXELS, describe_sketch
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
@@ -97,6 +97,8 @@ class Session:
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.sketch = []  # (Command, frame size): free drawing on the client's overlay now
+        self.sketch_task = None  # the task that drew last
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -160,8 +162,18 @@ class Session:
 
     @property
     def can_show(self):
-        """The client draws points and ink (it lists Guide among its modes)."""
-        return not self.local and "guide" in self.modes
+        """The client draws points and ink (it lists Guide among its modes,
+        or advertises free drawing, which includes them)."""
+        return not self.local and ("guide" in self.modes or "sketch" in self.capabilities)
+
+    @property
+    def can_sketch(self):
+        """The client also has free drawing (board, box, line, draw, text)."""
+        return self.can_show and "sketch" in self.capabilities
+
+    def drawing(self, width, height):
+        """The free drawing on the overlay, as lines for a frame of this size."""
+        return [describe_sketch(cmd, size, (width, height)) for cmd, size in self.sketch]
 
     def scripted_ok(self, mode):
         """May a scripted model (fake:) send input in `mode`? Dry-run and
@@ -332,6 +344,8 @@ class Session:
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
                 self.state.update(d)
+                if d.get("drawing") == 0:
+                    self.sketch.clear()  # the user wiped it (Esc)
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -437,6 +451,7 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,
+            drawing=self.drawing,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
@@ -448,6 +463,7 @@ class Session:
                 guide=guide,
                 background=self.mode == "background",
                 show=self.can_show and not guide,
+                sketch=self.can_sketch,
             ),
         )
         if self.state:

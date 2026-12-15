@@ -20,8 +20,8 @@ from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
-    element_name, parse_line, quote,
+    GRID, GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected,
+    coordinate_space, element_name, parse_line, quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -69,6 +69,8 @@ class BrainConfig:
     # Acting modes: also offer point and ink, so one task can act and show.
     # Set only when the client can draw them.
     show: bool = False
+    sketch: bool = False  # free drawing too (diagrams), in every mode
+    sketch_max_tokens: int = 1500  # a diagram is longer than a few clicks
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -157,7 +159,10 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        drawing: Callable[[int, int], list[str]] | None = None,
     ):
+        # What is drawn on the overlay, as lines for a frame of this size.
+        self.drawing = drawing
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
@@ -558,12 +563,14 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             background=self.cfg.background,
+            drawing=self.drawing(*((GRID, GRID) if self.space == NORM1000 else (frame.width, frame.height)))
+            if self.drawing and self.cfg.sketch else None,
         )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide, show=self.cfg.show)
+                               guide=self.cfg.guide, show=self.cfg.show, sketch=self.cfg.sketch)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -599,7 +606,8 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        max_tokens = max(self.cfg.max_tokens, self.cfg.sketch_max_tokens) if self.cfg.sketch else self.cfg.max_tokens
+        stream = self.provider.stream(messages, images=images, max_tokens=max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -777,7 +785,7 @@ class Brain:
         """What a step_done question cannot see: the overlay is not in the
         screenshot. Without this, "open Settings and show me X" would be
         judged complete as soon as Settings is open, or never."""
-        if not self.cfg.show:
+        if not (self.cfg.show or self.cfg.sketch):
             return ""
         shown = "; ".join(self.shown[-6:]) or "nothing yet"
         return ("\nDrawn for the user on an overlay that is not in the screenshot: " + shown

@@ -199,6 +199,7 @@ public final class ClientSession {
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
+        overlay?.model.clearInk()  // the next session's brain does not know this drawing
         capturing = true  // no more retries
         capturer?.stop()
         tap?.stop()
@@ -428,7 +429,8 @@ public final class ClientSession {
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
-        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
+        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
+                            drawing: overlay?.model.sketch.count ?? 0)
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -522,6 +524,7 @@ public final class ClientSession {
     }
 
     func ink(_ i: InkDraw) {
+        if i.shape == "clear" { overlay?.model.clearInk(); return }
         guard let o = overlay, let m = latest else { return }
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
@@ -581,8 +584,50 @@ public final class ClientSession {
         }
     }
 
+    /// A free drawing line in global points (pure, testable).
+    public static func shape(_ l: SketchLine, mapping m: Mapping) -> BuddyModel.Sketch {
+        let v = l.numbers.map(Double.init)
+        func g(_ x: Double, _ y: Double) -> CGPoint { let p = m.toGlobal(x, y); return CGPoint(x: p.x, y: p.y) }
+        var s: BuddyModel.Sketch
+        switch l.kind {
+        case .board: s = .init(.board(dark: l.options.contains("dark")))
+        case .box: s = .init(.box)
+        case .ellipse: s = .init(.ellipse)
+        case .line: s = .init(.line(arrow: l.options.contains("arrow")))
+        case .draw: s = .init(.draw)
+        case .polygon: s = .init(.polygon)
+        case .text: s = .init(.text)
+        case .tooltip: s = .init(.tooltip)
+        }
+        switch l.kind {
+        case .line, .draw, .polygon:
+            s.points = stride(from: 0, to: v.count, by: 2).map { g(v[$0], v[$0 + 1]) }
+            s.rect = s.points.dropFirst().reduce(CGRect(origin: s.points[0], size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+        case .text, .tooltip:
+            s.rect = CGRect(origin: g(v[0], v[1]), size: .zero)
+        default:
+            let a = g(v[0], v[1]), b = g(v[0] + v[2], v[1] + v[3])
+            s.rect = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+        }
+        s.text = l.text
+        s.color = l.color.map(Theme.sketchColor)
+        s.lightFill = l.color == .yellow || l.color == .white
+        s.fill = l.options.contains("fill")
+        s.fontSize = l.options.contains("large") ? 28 : l.options.contains("small") ? 13 : 17
+        s.duration = l.kind == .draw ? 0.6 : l.kind == .text ? min(0.6, 0.02 * Double(l.text.count)) : 0.3
+        s.clip = area(m)
+        return s
+    }
+
     /// Draw a point or ink line. The overlay flies, the real pointer never moves.
     func show(_ c: Command, mapping: Mapping?, outcome out: ExecOutcome) {
+        if case .sketch(let line) = c {
+            guard let m = mapping else { return }
+            let shape = Self.shape(line, mapping: m)
+            events.guide(GuideMark(kind: line.kind.rawValue, rect: shape.rect, label: line.text.isEmpty ? nil : line.text))
+            overlay?.model.add(shape)
+            return
+        }
         guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else { return }
         events.guide(mark)
         guard let o = overlay else { return }
